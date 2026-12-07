@@ -1,0 +1,11 @@
+{
+  "name": "vibeflow-proxy",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Protective JioSaavn proxy for the VibeFlow app (caching + mirror rotation). Zero dependencies.",
+  "engines": { "node": ">=18" },
+  "scripts": {
+    "start": "node proxy.js"
+  }
+}

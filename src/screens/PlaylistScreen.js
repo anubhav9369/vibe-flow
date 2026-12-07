@@ -66,8 +66,7 @@ export default function PlaylistScreen({ route, navigation }) {
   const handlePlayAll = () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     if (tracks.length > 0) {
-      setQueue(tracks, 0);
-      playSong(tracks[0]);
+      setQueue(tracks, 0); // also starts playing
     }
   };
 
@@ -101,8 +100,7 @@ export default function PlaylistScreen({ route, navigation }) {
         style={[styles.row, active && styles.rowActive]}
         onPress={() => {
           Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-          setQueue(tracks, index);
-          playSong(item);
+          setQueue(tracks, index); // also starts playing
         }}
       >
         <Image

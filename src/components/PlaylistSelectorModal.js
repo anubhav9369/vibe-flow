@@ -217,7 +217,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   createBtnText: {
-    color: '#FFF',
+    color: T.onAccent,
     fontWeight: '700',
     fontSize: 15,
   },

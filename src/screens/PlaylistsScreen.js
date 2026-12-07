@@ -17,6 +17,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useApp } from '../context/AppContext';
 import { THEME } from '../constants/theme';
 import TouchableScale from '../components/TouchableScale';
+import ImportPlaylistModal from '../components/ImportPlaylistModal';
 
 const T = THEME.colors;
 const { width: SW } = Dimensions.get('window');
@@ -32,6 +33,7 @@ export default function PlaylistsScreen({ navigation }) {
   } = useApp();
 
   const [createModalVisible, setCreateModalVisible] = useState(false);
+  const [importModalVisible, setImportModalVisible] = useState(false);
   const [newPlaylistName, setNewPlaylistName] = useState('');
   const [activeRenamePlaylist, setActiveRenamePlaylist] = useState(null);
   const [renameText, setRenameText] = useState('');
@@ -176,16 +178,28 @@ export default function PlaylistsScreen({ navigation }) {
           <Text style={styles.headerKicker}>YOUR LIBRARY</Text>
           <Text style={styles.headerTitle}>Playlists</Text>
         </View>
-        <TouchableScale
-          style={styles.newPlaylistBtn}
-          onPress={() => {
-            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-            setCreateModalVisible(true);
-          }}
-        >
-          <Ionicons name="add" size={24} color="#FFF" />
-          <Text style={styles.newPlaylistText}>New</Text>
-        </TouchableScale>
+        <View style={styles.headerActions}>
+          <TouchableScale
+            style={styles.newPlaylistBtn}
+            onPress={() => {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+              setImportModalVisible(true);
+            }}
+          >
+            <Ionicons name="download-outline" size={20} color="#FFF" />
+            <Text style={styles.newPlaylistText}>Import</Text>
+          </TouchableScale>
+          <TouchableScale
+            style={styles.newPlaylistBtn}
+            onPress={() => {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+              setCreateModalVisible(true);
+            }}
+          >
+            <Ionicons name="add" size={24} color="#FFF" />
+            <Text style={styles.newPlaylistText}>New</Text>
+          </TouchableScale>
+        </View>
       </View>
 
       <FlatList
@@ -234,11 +248,25 @@ export default function PlaylistsScreen({ navigation }) {
               style={styles.emptyActionBtn}
               onPress={() => setCreateModalVisible(true)}
             >
-              <Ionicons name="add-circle-outline" size={20} color="#FFF" />
+              <Ionicons name="add-circle-outline" size={20} color={T.onAccent} />
               <Text style={styles.emptyActionText}>Create First Playlist</Text>
+            </TouchableScale>
+            <TouchableScale
+              style={styles.emptyImportBtn}
+              onPress={() => setImportModalVisible(true)}
+            >
+              <Ionicons name="download-outline" size={20} color="#FFF" />
+              <Text style={styles.emptyImportText}>Import from Spotify</Text>
             </TouchableScale>
           </View>
         }
+      />
+
+      {/* Import from Spotify */}
+      <ImportPlaylistModal
+        visible={importModalVisible}
+        onClose={() => setImportModalVisible(false)}
+        onOpenPlaylist={handleOpenCustomPlaylist}
       />
 
       {/* Create Playlist Modal */}
@@ -356,6 +384,11 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     color: '#FFF',
     letterSpacing: -0.5,
+  },
+  headerActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
   },
   newPlaylistBtn: {
     flexDirection: 'row',
@@ -503,6 +536,23 @@ const styles = StyleSheet.create({
     ...THEME.shadows.glow,
   },
   emptyActionText: {
+    color: T.onAccent,
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  emptyImportBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 12,
+    backgroundColor: 'rgba(255, 255, 255, 0.08)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.2)',
+    paddingHorizontal: 18,
+    paddingVertical: 12,
+    borderRadius: 24,
+  },
+  emptyImportText: {
     color: '#FFF',
     fontSize: 14,
     fontWeight: '700',
@@ -567,7 +617,7 @@ const styles = StyleSheet.create({
     borderRadius: 10,
   },
   dialogConfirmText: {
-    color: '#FFF',
+    color: T.onAccent,
     fontSize: 14,
     fontWeight: '700',
   },

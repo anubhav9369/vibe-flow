@@ -25,6 +25,9 @@ export default function SearchScreen() {
     search,
     searchResults,
     isSearching,
+    searchError,
+    retrySearch,
+    lastSearchedQuery,
     hasMoreSearch,
     loadMoreSearchResults,
     playSong,
@@ -143,8 +146,20 @@ export default function SearchScreen() {
         </View>
       </View>
 
-      {/* Results / Empty / Loading State */}
-      {isSearching && searchResults.length === 0 ? (
+      {/* Results / Error / Empty / Loading State */}
+      {searchError ? (
+        <TouchableScale style={styles.centeredState} onPress={retrySearch} scaleTo={0.97}>
+          <View style={styles.searchPlaceholderIcon}>
+            <Ionicons name="cloud-offline-outline" size={36} color="#FFFFFF" />
+          </View>
+          <Text style={styles.stateTitle}>Couldn't load songs, tap to retry</Text>
+          <Text style={styles.stateSubtitle}>Check your connection and try again.</Text>
+          <View style={styles.retryBtn}>
+            <Ionicons name="refresh" size={16} color="#000" />
+            <Text style={styles.retryText}>Retry</Text>
+          </View>
+        </TouchableScale>
+      ) : isSearching && searchResults.length === 0 ? (
         <View style={styles.centeredState}>
           <ActivityIndicator size="large" color="#FFFFFF" />
           <Text style={styles.stateSubtitle}>Finding music...</Text>
@@ -170,6 +185,14 @@ export default function SearchScreen() {
             ) : null
           }
         />
+      ) : query.trim().length >= 2 && lastSearchedQuery === query.trim() ? (
+        <View style={styles.centeredState}>
+          <View style={styles.searchPlaceholderIcon}>
+            <Ionicons name="search-outline" size={36} color="#FFFFFF" />
+          </View>
+          <Text style={styles.stateTitle}>No songs found</Text>
+          <Text style={styles.stateSubtitle}>Try a different song, artist or spelling.</Text>
+        </View>
       ) : (
         <View style={styles.centeredState}>
           <View style={styles.searchPlaceholderIcon}>
@@ -281,6 +304,17 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginBottom: 16,
   },
+  retryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 20,
+    backgroundColor: '#FFF',
+    paddingHorizontal: 20,
+    paddingVertical: 11,
+    borderRadius: 16,
+  },
+  retryText: { color: '#000', fontWeight: '800', fontSize: 13 },
   stateTitle: {
     fontSize: 19,
     fontWeight: '800',

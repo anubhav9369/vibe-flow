@@ -15,6 +15,7 @@ import PlaylistScreen from './src/screens/PlaylistScreen';
 import PlayerScreen from './src/screens/PlayerScreen';
 import MiniPlayer from './src/components/MiniPlayer';
 import PlaylistSelectorModal from './src/components/PlaylistSelectorModal';
+import Toast from './src/components/Toast';
 
 const Tab = createBottomTabNavigator();
 const Stack = createNativeStackNavigator();
@@ -138,6 +139,7 @@ export default function App() {
           <RootNavigator />
         </NavigationContainer>
         <PlaylistSelectorModal />
+        <Toast />
       </AppProvider>
     </SafeAreaProvider>
   );

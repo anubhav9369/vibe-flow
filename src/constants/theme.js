@@ -22,6 +22,8 @@ export const THEME = {
     accentSecondary: '#E4E4E7',
     accentNeon: '#FFFFFF',
     accentGradient: ['#FFFFFF', '#D4D4D8'],
+    // Text/icon colour to use ON TOP of accentPrimary (white) buttons
+    onAccent: '#000000',
 
     // Gradients
     warmGradient: ['rgba(255, 255, 255, 0.1)', 'transparent'],

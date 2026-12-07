@@ -19,6 +19,19 @@
   - Seamless auto-play on swipe with live scrubbable progress bar.
   - One-tap **Save** button to instantly add any track to your playlists.
 
+- **📥 Import from Spotify (`Playlists → Import`)**:
+  - Paste any **public** Spotify playlist link (`open.spotify.com/playlist/...`, `spotify:playlist:...`, or a `spotify.link` share link).
+  - No Spotify login, API key or secret needed. The playlist's songs are read from Spotify's public embed data, then each song is matched to the Saavn catalogue by title + artist + duration (remixes / lofi / covers are skipped unless the Spotify title asks for them).
+  - Shows live progress, then a summary of imported songs and a list of any songs that couldn't be found.
+  - Limits: playlist must be public; Spotify only exposes roughly the first 50-100 songs of a very long playlist through a link.
+  - Imported songs also become taste seeds for your recommendations.
+
+- **✨ Smarter Recommendations (ported from WaxWarp)**:
+  - Songs you like or listen to (almost) fully become *seeds*; the Feed and Autoplay ask JioSaavn for songs *similar to each seed* (`/songs/{id}/suggestions`) across different albums instead of searching "<artist> best".
+  - Skips lower an artist/language's score, finished songs raise it.
+  - Duplicate control (ID + normalised title), album de-clumping (round-robin by album) and artist-repeat protection.
+  - New users start from verified chart playlists picked by their language; the Feed loads more automatically as you scroll.
+
 - **🔍 Spotify-Like Search (`Search`)**:
   - Lightning-fast song and artist search powered by Saavn API.
   - Infinite scroll pagination for uninterrupted music exploration.
@@ -52,6 +65,36 @@
   - Configured for background audio playback and native lock screen notification controls.
 
 ---
+
+## 🛡️ Reliability: your own backend proxy
+
+The app no longer has to depend on free public Saavn mirrors directly. The `server/` folder is a tiny **zero-dependency proxy** (same idea as WaxWarp's `server/proxy.js`):
+
+- **Mirror rotation** – tries the mirrors in turn; a mirror that fails is skipped for 30 s.
+- **Caching** – 2–30 min depending on the endpoint, and identical simultaneous requests are merged, so the mirrors see far less traffic.
+- **Stale-if-error** – if *every* mirror is down, the last good answer (≤ 24 h) is served instead of an error.
+- **Identity hiding** – no Referer/Origin forwarded. **Rate limit** – 120 req/min per IP (Node server).
+
+**Run it locally**
+```bash
+npm run proxy            # http://localhost:8787  (health check: /health)
+```
+**Or deploy on Vercel** – create a project with *Root Directory* = `server/`. Your endpoint is `https://<project>.vercel.app/api/saavn`.
+
+**Point the app at it** – copy `.env.example` to `.env` and set:
+```
+EXPO_PUBLIC_SAAVN_PROXY=https://<your-host>/api/saavn
+```
+(or `extra.saavnProxy` in `app.json`). The proxy is tried **first**; the public mirrors stay as a fallback if your proxy is unreachable. If the variable is empty, the app behaves like before. Use **https** for release builds (Android blocks plain http). For a phone on Wi-Fi during development use your computer's LAN IP, not `localhost`.
+
+> It makes the app more stable. It does not make unlicensed streaming legal.
+
+## 🎛️ Playback behaviour
+
+- **Dead links are skipped** – if a song doesn't load within 10 s the app first tries a fresh link for it (links expire), then shows *"Couldn't play, skipping…"* and moves on. After 3 dead songs in a row it stops and says so instead of looping.
+- **Resume where you stopped** – last song, queue (±100 songs), position, shuffle and repeat are saved and restored (paused) on launch.
+- **Shuffle** – shuffles the queue once; *Next* walks that order, so nothing repeats. Turning it off restores the original order.
+- **Feed** – double-tap to like (heart animation) + a heart button next to *Save*. Network failure shows *"Couldn't load songs, tap to retry"* (also in Search).
 
 ## 🛠️ Tech Stack & Architecture
 

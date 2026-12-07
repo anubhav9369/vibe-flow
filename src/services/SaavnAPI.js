@@ -1,8 +1,32 @@
-const SAAVN_HOSTS = [
+import { SAAVN_PROXY } from '../constants/config';
+
+// Direct public mirrors. Used as a safety net when your own proxy is not
+// configured, or is itself down.
+const DIRECT_HOSTS = [
   'https://saavnapi-six.vercel.app/api',
   'https://saavn-api-eight.vercel.app/api',
   'https://saavn-api.vercel.app',
 ];
+
+// Your proxy goes FIRST (it caches + rotates mirrors for you), direct mirrors are the fallback.
+const SAAVN_HOSTS = SAAVN_PROXY ? [SAAVN_PROXY, ...DIRECT_HOSTS] : DIRECT_HOSTS;
+
+// A proxy may need to try several mirrors itself, so give it longer than a direct call.
+const timeoutFor = (host) => (host === SAAVN_PROXY ? 11000 : 4000);
+
+// AbortSignal.timeout isn't available everywhere in React Native — build our own.
+function withTimeout(ms) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms);
+  return { signal: ctrl.signal, done: () => clearTimeout(timer) };
+}
+
+export class NetworkError extends Error {
+  constructor(message = 'Network request failed') {
+    super(message);
+    this.name = 'NetworkError';
+  }
+}
 
 const LANG_GENRE_MAP = {
   hindi: 'Bollywood', english: 'Pop', punjabi: 'Punjabi', tamil: 'Tamil',
@@ -12,21 +36,35 @@ const LANG_GENRE_MAP = {
 };
 
 class SaavnAPI {
+  constructor() {
+    this._lastGoodHost = null; // try the host that worked last first
+  }
+
   async _fetchWithFallback(path) {
-    for (const host of SAAVN_HOSTS) {
+    const hosts = this._lastGoodHost
+      ? [this._lastGoodHost, ...SAAVN_HOSTS.filter((h) => h !== this._lastGoodHost)]
+      : SAAVN_HOSTS;
+    for (const host of hosts) {
+      const t = withTimeout(timeoutFor(host));
       try {
-        const url = `${host}${path}`;
-        const res = await fetch(url, {
-          headers: { 'Accept': 'application/json' },
-          signal: AbortSignal.timeout ? AbortSignal.timeout(4000) : undefined,
+        const res = await fetch(`${host}${path}`, {
+          headers: { Accept: 'application/json' },
+          signal: t.signal,
         });
         if (res.ok) {
           const json = await res.json();
-          if (json.success || json.data || Array.isArray(json)) return json;
+          if (json.success || json.data || Array.isArray(json)) {
+            this._lastGoodHost = host;
+            return json;
+          }
         }
-      } catch (e) { /* try next host */ }
+      } catch (e) {
+        /* try next host */
+      } finally {
+        t.done();
+      }
     }
-    return null;
+    return null; // every host failed
   }
 
   _normalizeSong(raw) {
@@ -62,28 +100,105 @@ class SaavnAPI {
     } catch (e) { return null; }
   }
 
+  /**
+   * Like searchSongs(), but THROWS NetworkError when every host failed, so the
+   * UI can tell "no results" apart from "couldn't reach the server".
+   */
+  async searchSongsStrict(query, limit = 20, page = 1) {
+    // Optimize query for better Saavn results (like Spotify does)
+    let optimizedQuery = query.trim();
+    const lowerQ = optimizedQuery.toLowerCase();
+    if (lowerQ === 'gujarati' || lowerQ === 'gujarati song' || lowerQ === 'gujarati songs') {
+      optimizedQuery = 'top gujarati hits';
+    } else if (lowerQ.endsWith(' song') || lowerQ.endsWith(' songs')) {
+      optimizedQuery = lowerQ.replace(/ songs?$/, ' hits');
+    }
+
+    // Fetch a larger pool to find the most famous tracks
+    const fetchLimit = limit < 40 ? 40 : limit;
+    const data = await this._fetchWithFallback(
+      `/search/songs?query=${encodeURIComponent(optimizedQuery)}&page=${page}&limit=${fetchLimit}`
+    );
+    if (data === null) throw new NetworkError();
+    if (!data?.data?.results) return [];
+
+    let results = data.data.results.map((r) => this._normalizeSong(r)).filter(Boolean);
+    // Sort by play count descending to guarantee famous/original songs bubble to the top
+    results = results.sort((a, b) => (b.playCount || 0) - (a.playCount || 0));
+    return results.slice(0, limit);
+  }
+
   async searchSongs(query, limit = 20, page = 1) {
     try {
-      // Optimize query for better Saavn results (like Spotify does)
-      let optimizedQuery = query.trim();
-      const lowerQ = optimizedQuery.toLowerCase();
-      if (lowerQ === 'gujarati' || lowerQ === 'gujarati song' || lowerQ === 'gujarati songs') {
-        optimizedQuery = 'top gujarati hits';
-      } else if (lowerQ.endsWith(' song') || lowerQ.endsWith(' songs')) {
-        optimizedQuery = lowerQ.replace(/ songs?$/, ' hits');
-      }
+      return await this.searchSongsStrict(query, limit, page);
+    } catch (e) {
+      return [];
+    }
+  }
 
-      // Fetch a larger pool to find the most famous tracks
-      const fetchLimit = limit < 40 ? 40 : limit;
-      const data = await this._fetchWithFallback(`/search/songs?query=${encodeURIComponent(optimizedQuery)}&page=${page}&limit=${fetchLimit}`);
+  /**
+   * Raw song search: no query rewriting and NO play-count re-sorting, so the
+   * server's relevance order is preserved. Used by the Spotify importer, where
+   * the closest title/artist match matters more than the most-played version.
+   */
+  async searchSongsRaw(query, limit = 20) {
+    try {
+      const data = await this._fetchWithFallback(`/search/songs?query=${encodeURIComponent(query.trim())}&page=1&limit=${limit}`);
       if (!data?.data?.results) return [];
-      
-      let results = data.data.results.map(r => this._normalizeSong(r)).filter(Boolean);
-      
-      // Sort by play count descending to guarantee famous/original songs bubble to the top
-      results = results.sort((a, b) => (b.playCount || 0) - (a.playCount || 0));
-      
-      return results.slice(0, limit);
+      return data.data.results.map(r => this._normalizeSong(r)).filter(Boolean);
+    } catch (e) { return []; }
+  }
+
+  /** Fire several searches in parallel; flat, ID-deduplicated result. */
+  async searchParallel(queries, limitPerQuery = 18) {
+    const results = await Promise.allSettled(queries.map(q => this.searchSongs(q, limitPerQuery)));
+    return this._mergeUnique(results);
+  }
+
+  _mergeUnique(settled) {
+    const all = [];
+    const ids = new Set();
+    for (const r of settled) {
+      if (r.status !== 'fulfilled') continue;
+      for (const s of r.value) {
+        if (s && s.id && !ids.has(s.id)) { ids.add(s.id); all.push(s); }
+      }
+    }
+    return all;
+  }
+
+  /**
+   * Per-track recommendations: JioSaavn's own "similar songs" for a seed song.
+   * Unlike search (album-ordered), suggestions are similarity-ordered and span
+   * DIFFERENT albums — this is what fixes album clumping.
+   */
+  async getSongSuggestions(songId, limit = 15) {
+    try {
+      const data = await this._fetchWithFallback(`/songs/${encodeURIComponent(songId)}/suggestions?limit=${limit}`);
+      const songs = Array.isArray(data?.data) ? data.data : [];
+      return songs.map(s => this._normalizeSong(s)).filter(Boolean);
+    } catch (e) { return []; }
+  }
+
+  /** Suggestions for several seed songs in parallel, de-duplicated by ID. */
+  async getSuggestionsParallel(songIds, limitPerSeed = 12) {
+    const results = await Promise.allSettled(songIds.map(id => this.getSongSuggestions(id, limitPerSeed)));
+    return this._mergeUnique(results);
+  }
+
+  async getPlaylistById(id) {
+    try {
+      const data = await this._fetchWithFallback(`/playlists?id=${encodeURIComponent(id)}&limit=50`);
+      if (data?.data?.songs) return data.data.songs.map(s => this._normalizeSong(s)).filter(Boolean);
+      return [];
+    } catch (e) { return []; }
+  }
+
+  async getArtistTopSongs(artistId, limit = 10) {
+    try {
+      const data = await this._fetchWithFallback(`/artists/${encodeURIComponent(artistId)}/songs?limit=${limit}`);
+      const songs = data?.data?.songs || data?.data?.results || [];
+      return songs.map(s => this._normalizeSong(s)).filter(Boolean);
     } catch (e) { return []; }
   }
 

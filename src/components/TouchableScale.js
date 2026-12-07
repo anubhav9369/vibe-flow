@@ -5,7 +5,7 @@ import { Animated, TouchableWithoutFeedback } from 'react-native';
  * A highly performant Touchable component that smoothly scales down when pressed,
  * powered by React Native's native Animated driver for true 60FPS animations.
  */
-export default function TouchableScale({ children, onPress, style, scaleTo = 0.95, activeOpacity = 0.8, onLongPress }) {
+export default function TouchableScale({ children, onPress, style, scaleTo = 0.95, activeOpacity = 0.8, onLongPress, disabled = false }) {
   const scale = useRef(new Animated.Value(1)).current;
   const opacity = useRef(new Animated.Value(1)).current;
 
@@ -41,14 +41,16 @@ export default function TouchableScale({ children, onPress, style, scaleTo = 0.9
     ]).start();
   };
 
+  // Disabled buttons are dimmed here because the animated opacity would otherwise override style.opacity
   return (
     <TouchableWithoutFeedback
       onPressIn={handlePressIn}
       onPressOut={handlePressOut}
-      onPress={onPress}
-      onLongPress={onLongPress}
+      onPress={disabled ? undefined : onPress}
+      onLongPress={disabled ? undefined : onLongPress}
+      disabled={disabled}
     >
-      <Animated.View style={[style, { transform: [{ scale }], opacity }]}>
+      <Animated.View style={[style, { transform: [{ scale }], opacity: disabled ? Animated.multiply(opacity, 0.4) : opacity }]}>
         {children}
       </Animated.View>
     </TouchableWithoutFeedback>

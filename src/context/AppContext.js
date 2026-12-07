@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useRef, useCallback } from 'react';
+import { AppState } from 'react-native';
 import { useAudioPlayer, useAudioPlayerStatus, setAudioModeAsync } from 'expo-audio';
 import RecommendationEngine from '../services/RecommendationEngine';
 import SaavnAPI from '../services/SaavnAPI';
@@ -20,7 +21,33 @@ try {
 
 const AppContext = createContext(null);
 const PLAYLISTS_STORAGE_KEY = 'vibeflow_user_playlists';
+const PLAYBACK_STORAGE_KEY = 'vibeflow_playback_state';
 const IS_EXPO_GO = Constants.appOwnership === 'expo' || !MediaControl;
+
+// A track that hasn't loaded after this long is treated as a dead link.
+const LOAD_TIMEOUT_MS = 10000;
+// After this many dead songs in a row we stop instead of skipping forever (offline, etc).
+const MAX_CONSECUTIVE_FAILS = 3;
+// Saved queue window around the current song (keeps storage small).
+const SAVE_BEFORE = 10;
+const SAVE_AFTER = 90;
+
+// Fisher–Yates. Returns a NEW array, never picks the same song twice.
+const shuffled = (arr) => {
+  const a = [...arr];
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+};
+
+const slimSong = (s) => ({
+  id: s.id, name: s.name, artist: s.artist, artists: s.artists,
+  artistId: s.artistId, album: s.album, albumId: s.albumId,
+  image: s.image, imageSmall: s.imageSmall, downloadUrl: s.downloadUrl,
+  duration: s.duration, language: s.language, genre: s.genre, year: s.year,
+});
 
 export function AppProvider({ children }) {
   const [currentTrack, setCurrentTrack] = useState(null);
@@ -36,9 +63,13 @@ export function AppProvider({ children }) {
   const [favorites, setFavorites] = useState([]);
   const [searchResults, setSearchResults] = useState([]);
   const [isSearching, setIsSearching] = useState(false);
+  const [searchError, setSearchError] = useState(false);
+  const [lastSearchedQuery, setLastSearchedQuery] = useState('');
   const [searchPage, setSearchPage] = useState(1);
   const [hasMoreSearch, setHasMoreSearch] = useState(true);
   const [isMiniPlayerVisible, setIsMiniPlayerVisible] = useState(true);
+  const [isHydrated, setIsHydrated] = useState(false);
+  const [toast, setToast] = useState(null);
 
   // Global Playlist System State
   const [userPlaylists, setUserPlaylists] = useState([]);
@@ -47,13 +78,26 @@ export function AppProvider({ children }) {
   const player = useAudioPlayer();
   const status = useAudioPlayerStatus(player);
   const queueRef = useRef([]);
+  const originalQueueRef = useRef([]); // un-shuffled order, so turning shuffle off restores it
   const queueIndexRef = useRef(-1);
   const repeatRef = useRef('off');
   const shuffleRef = useRef(false);
+  const volumeRef = useRef(1.0);
   const currentTrackRef = useRef(null);
   const isPlayingNextRef = useRef(false); // Prevent double-trigger of track end
   const playNextRef = useRef(() => {});
   const playPrevRef = useRef(() => {});
+  const resumeSongRef = useRef(() => {});
+  const handleTrackEndRef = useRef(() => {});
+  const handleFailureRef = useRef(() => {});
+  const watchdogRef = useRef(null);       // "did this song load?" timer
+  const failCountRef = useRef(0);         // consecutive songs that failed to play
+  const retriedRef = useRef(new Set());   // song ids already retried with a fresh link
+  const networkDownRef = useRef(false);   // last link-refresh couldn't reach the server
+  const pendingSeekRef = useRef(null);    // seconds to jump to once the track has loaded
+  const hydratedRef = useRef(false);
+  const searchReqRef = useRef(0);         // ignore out-of-order search responses
+  const lastQueryRef = useRef('');
 
   // Derived state from player status
   const [timeState, setTimeState] = useState(0);
@@ -92,7 +136,14 @@ export function AppProvider({ children }) {
   }, [repeat, player]);
   useEffect(() => { shuffleRef.current = shuffle; }, [shuffle]);
   useEffect(() => { currentTrackRef.current = currentTrack; }, [currentTrack]);
+  useEffect(() => { volumeRef.current = volume; }, [volume]);
 
+  // ───────────────────────── toast ─────────────────────────
+  const showToast = useCallback((message, ms = 2600) => {
+    setToast({ id: Date.now() + Math.random(), message, ms });
+  }, []);
+
+  // ───────────────────────── startup: audio mode + notification controls ─────────────────────────
   useEffect(() => {
     (async () => {
       try {
@@ -119,14 +170,6 @@ export function AppProvider({ children }) {
           });
         } catch (e) { console.warn('MediaControl init err:', e); }
       }
-
-      await RecommendationEngine.init();
-      setRecentlyPlayed(RecommendationEngine.getRecentlyPlayed());
-      setFavorites(RecommendationEngine.getFavorites());
-      try {
-        const savedPlaylists = await AsyncStorage.getItem(PLAYLISTS_STORAGE_KEY);
-        if (savedPlaylists) setUserPlaylists(JSON.parse(savedPlaylists));
-      } catch (e) { /* silent */ }
     })();
 
     // Cleanup on unmount
@@ -137,12 +180,143 @@ export function AppProvider({ children }) {
     };
   }, []);
 
+  // ───────────────────────── startup: load everything that was saved ─────────────────────────
+  useEffect(() => {
+    (async () => {
+      try {
+        await RecommendationEngine.init();
+        setRecentlyPlayed(RecommendationEngine.getRecentlyPlayed());
+        setFavorites(RecommendationEngine.getFavorites());
+      } catch (e) { /* silent */ }
+      try {
+        const savedPlaylists = await AsyncStorage.getItem(PLAYLISTS_STORAGE_KEY);
+        if (savedPlaylists) setUserPlaylists(JSON.parse(savedPlaylists));
+      } catch (e) { /* silent */ }
+      try {
+        await restorePlayback();
+      } catch (e) { /* a corrupt save must never block the app */ }
+      hydratedRef.current = true;
+      setIsHydrated(true);
+    })();
+  }, []);
+
+  // Put the last song + queue back exactly as the user left them — paused, at the saved position.
+  const restorePlayback = async () => {
+    const raw = await AsyncStorage.getItem(PLAYBACK_STORAGE_KEY);
+    if (!raw) return;
+    const d = JSON.parse(raw);
+    if (!d?.track?.id || !d.track.downloadUrl) return;
+
+    const q = Array.isArray(d.queue) ? d.queue.filter((s) => s?.id) : [];
+    let idx = Number.isInteger(d.queueIndex) ? d.queueIndex : -1;
+    if (q[idx]?.id !== d.track.id) idx = q.findIndex((s) => s.id === d.track.id);
+
+    const shuffleOn = !!d.shuffle;
+    let original = q;
+    if (shuffleOn && Array.isArray(d.originalIds)) {
+      const byId = new Map(q.map((s) => [s.id, s]));
+      const o = d.originalIds.map((id) => byId.get(id)).filter(Boolean);
+      if (o.length) original = o;
+    }
+    const rep = ['off', 'all', 'one'].includes(d.repeat) ? d.repeat : 'off';
+
+    queueRef.current = q;
+    originalQueueRef.current = original;
+    queueIndexRef.current = idx;
+    shuffleRef.current = shuffleOn;
+    repeatRef.current = rep;
+    currentTrackRef.current = d.track;
+    setQueueState(q);
+    setQueueIndex(idx);
+    setShuffle(shuffleOn);
+    setRepeat(rep);
+    setCurrentTrack(d.track);
+
+    // Load it into the player (no autoplay, no watchdog, not counted as a new play).
+    const pos = Number(d.position) || 0;
+    pendingSeekRef.current = pos > 1 ? pos : null;
+    try {
+      player.replace(d.track.downloadUrl);
+      player.volume = volumeRef.current;
+      player.pause();
+    } catch (e) { /* the first Play press will retry the load */ }
+    updateNotification(d.track, PlaybackState.PAUSED);
+  };
+
+  // Seek to the saved position as soon as the restored track has loaded.
+  useEffect(() => {
+    if (status.isLoaded && pendingSeekRef.current != null) {
+      const pos = pendingSeekRef.current;
+      pendingSeekRef.current = null;
+      try {
+        if (!(status.duration > 0) || pos < status.duration - 3) player.seekTo(pos);
+      } catch (e) { /* ignore */ }
+    }
+  }, [status.isLoaded, status.duration]);
+
+  // ───────────────────────── saving playback state ─────────────────────────
+  const persistPlayback = useCallback(() => {
+    if (!hydratedRef.current) return; // never overwrite the save before we've read it
+    const track = currentTrackRef.current;
+    if (!track) return;
+    const q = queueRef.current;
+    const idx = queueIndexRef.current;
+    const start = Math.max(0, idx - SAVE_BEFORE);
+    const end = Math.min(q.length, Math.max(idx, 0) + SAVE_AFTER);
+    const windowQ = q.slice(start, end);
+    const inWindow = new Set(windowQ.map((s) => s.id));
+
+    let position = 0;
+    if (pendingSeekRef.current != null) position = pendingSeekRef.current; // not applied yet
+    else {
+      try { position = player.currentTime || 0; } catch (e) { /* ignore */ }
+    }
+
+    AsyncStorage.setItem(
+      PLAYBACK_STORAGE_KEY,
+      JSON.stringify({
+        v: 1,
+        track: slimSong(track),
+        queue: windowQ.map(slimSong),
+        queueIndex: idx >= 0 ? idx - start : -1,
+        originalIds: shuffleRef.current
+          ? originalQueueRef.current.map((s) => s.id).filter((id) => inWindow.has(id))
+          : null,
+        position,
+        shuffle: shuffleRef.current,
+        repeat: repeatRef.current,
+        savedAt: Date.now(),
+      })
+    ).catch(() => {});
+  }, [player]);
+
+  // Save shortly after anything important changes…
+  useEffect(() => {
+    const t = setTimeout(persistPlayback, 800);
+    return () => clearTimeout(t);
+  }, [currentTrack, queue, queueIndex, shuffle, repeat, isPlaying, persistPlayback]);
+
+  // …keep the position fresh while playing…
+  useEffect(() => {
+    if (!isPlaying) return;
+    const i = setInterval(persistPlayback, 5000);
+    return () => clearInterval(i);
+  }, [isPlaying, persistPlayback]);
+
+  // …and always when the app goes to the background.
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (s) => {
+      if (s !== 'active') persistPlayback();
+    });
+    return () => sub.remove();
+  }, [persistPlayback]);
+
   // Listen for notification panel commands (next, prev, play, pause, seek)
   useEffect(() => {
     if (IS_EXPO_GO) return;
     const removeListener = MediaControl.addListener((event) => {
       switch (event.command) {
-        case Command.PLAY: try { player.play(); } catch(e) {} break;
+        case Command.PLAY: resumeSongRef.current(); break;
         case Command.PAUSE: try { player.pause(); } catch(e) {} break;
         case Command.NEXT_TRACK: playNextRef.current(); break;
         case Command.PREVIOUS_TRACK: playPrevRef.current(); break;
@@ -176,6 +350,21 @@ export function AppProvider({ children }) {
     }
   }, [userPlaylists]);
 
+  // A song that is really playing proves the link + network are fine.
+  useEffect(() => {
+    if (status.playing && status.currentTime > 0) {
+      failCountRef.current = 0;
+      networkDownRef.current = false;
+      const id = currentTrackRef.current?.id;
+      if (id) retriedRef.current.delete(id);
+    }
+  }, [status.playing, status.currentTime]);
+
+  // Some platforms report a load error on the status object — fail fast when they do.
+  useEffect(() => {
+    if (status.error && currentTrackRef.current) handleFailureRef.current(currentTrackRef.current);
+  }, [status.error]);
+
   // Handle track ending — uses ONLY refs to avoid stale closures
   useEffect(() => {
     if (
@@ -187,9 +376,24 @@ export function AppProvider({ children }) {
       !isPlayingNextRef.current
     ) {
       isPlayingNextRef.current = true;
-      handleTrackEnd();
+      handleTrackEndRef.current();
     }
   }, [status.currentTime, status.playing, status.isLoaded, status.duration]);
+
+  // ───────────────────────── queue helpers ─────────────────────────
+  const commitQueue = (nextQueue, nextIdx) => {
+    queueRef.current = nextQueue;
+    queueIndexRef.current = nextIdx;
+    setQueueState(nextQueue);
+    setQueueIndex(nextIdx);
+  };
+
+  const replaceInQueue = (song) => {
+    const swap = (list) => list.map((s) => (s.id === song.id ? song : s));
+    originalQueueRef.current = swap(originalQueueRef.current);
+    queueRef.current = swap(queueRef.current);
+    setQueueState(queueRef.current);
+  };
 
   const autoplayNext = async () => {
     const track = currentTrackRef.current;
@@ -199,66 +403,60 @@ export function AppProvider({ children }) {
     }
     try {
       setIsLoading(true);
-      const seedQuery = track.artists || track.artist || track.name;
-      // Fetch recommended songs based on the current track's artist
-      const newSongs = await SaavnAPI.searchSongs(`${seedQuery} best`, 15);
       const q = queueRef.current;
-      
-      // Filter out songs we've already queued AND the current track to prevent exact repeats
-      const queuedIds = new Set(q.map(s => s.id));
-      const queuedNames = new Set(q.map(s => (s.name || '').toLowerCase().replace(/[^a-z0-9]/g, '')));
-      const currentName = (track.name || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-      const uniqueNew = newSongs.filter(s => {
-        const normName = (s.name || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-        return !queuedIds.has(s.id) && !queuedNames.has(normName) && normName !== currentName;
-      });
-      
+      // Seed-based similarity (songs similar to the current track, from
+      // different albums), not "<artist> best" search which clumps albums.
+      const uniqueNew = await RecommendationEngine.getAutoplayBatch(track, q, 15);
+      if (currentTrackRef.current?.id !== track.id) return; // user moved on while we were fetching
+
       if (uniqueNew.length > 0) {
-        const nextSong = uniqueNew[0];
-        setQueue([...q, ...uniqueNew]);
-        setQueueIndex(q.length);
-        playSongInternal(nextSong);
+        const next = [...q, ...uniqueNew];
+        originalQueueRef.current = [...originalQueueRef.current, ...uniqueNew];
+        commitQueue(next, q.length);
+        startTrack(next[q.length], { auto: true });
       } else {
         isPlayingNextRef.current = false;
+        showToast("Couldn't load more songs");
       }
     } catch (e) {
       console.warn("Autoplay error", e);
       isPlayingNextRef.current = false;
+    } finally {
+      setIsLoading(false);
     }
   };
 
-  const handleTrackEnd = useCallback(() => {
+  // Go to the song after `idx` (wrap on repeat-all, otherwise autoplay similar songs).
+  const goNextFrom = (idx, auto) => {
     const q = queueRef.current;
-    const idx = queueIndexRef.current;
-    const rep = repeatRef.current;
-    const shuf = shuffleRef.current;
-    const track = currentTrackRef.current;
+    if (q.length === 0) { isPlayingNextRef.current = false; return; }
+    let nextIdx = idx + 1;
+    if (nextIdx >= q.length) {
+      if (repeatRef.current === 'all') nextIdx = 0;
+      else { autoplayNext(); return; }
+    }
+    queueIndexRef.current = nextIdx;
+    setQueueIndex(nextIdx);
+    startTrack(q[nextIdx], { auto });
+  };
 
-    if (rep === 'one' && track) {
+  const handleTrackEnd = () => {
+    const track = currentTrackRef.current;
+    if (repeatRef.current === 'one' && track) {
       try {
         player.seekTo(0);
         player.play();
       } catch (e) {
-        if (track) playSongInternal(track);
+        startTrack(track, { auto: true });
       }
       setTimeout(() => { isPlayingNextRef.current = false; }, 1000);
       return;
     }
+    goNextFrom(queueIndexRef.current, true);
+  };
+  useEffect(() => { handleTrackEndRef.current = handleTrackEnd; });
 
-    if (idx < q.length - 1) {
-      const nextIdx = shuf ? Math.floor(Math.random() * q.length) : idx + 1;
-      setQueueIndex(nextIdx);
-      playSongInternal(q[nextIdx]);
-    } else if (rep === 'all' && q.length > 0) {
-      const nextIdx = shuf ? Math.floor(Math.random() * q.length) : 0;
-      setQueueIndex(nextIdx);
-      playSongInternal(q[nextIdx]);
-    } else {
-      // Queue finished, Autoplay similar songs instead of stopping
-      autoplayNext();
-    }
-  }, [player]);
-
+  // ───────────────────────── playback ─────────────────────────
   // Helper: update notification panel with song metadata
   const updateNotification = async (song, state = PlaybackState.PLAYING) => {
     if (IS_EXPO_GO) return;
@@ -277,43 +475,112 @@ export function AppProvider({ children }) {
     } catch (e) { /* silent */ }
   };
 
-  // Internal play function that doesn't depend on external state
-  const playSongInternal = (song) => {
-    if (!song?.downloadUrl) {
-      isPlayingNextRef.current = false;
+  // Tell the recommender how the previous song went (skip / long listen / finished)
+  const reportPreviousListen = (nextSong) => {
+    const prev = currentTrackRef.current;
+    if (!prev || prev.id === nextSong?.id) return;
+    try {
+      RecommendationEngine.endPlay(prev, player.currentTime, player.duration);
+    } catch (e) { /* player in transition */ }
+  };
+
+  const clearWatchdog = () => {
+    if (watchdogRef.current) { clearTimeout(watchdogRef.current); watchdogRef.current = null; }
+  };
+
+  // The single place a song actually starts playing.
+  //   auto     — started by the app (track end / skip), not by a user tap
+  //   isRetry  — second attempt with a fresh link; don't double-count the play
+  //   resumeAt — seconds to jump to once loaded
+  const startTrack = (song, { auto = false, isRetry = false, resumeAt = null } = {}) => {
+    clearWatchdog();
+    if (!song) { isPlayingNextRef.current = false; return; }
+    if (!song.downloadUrl) {
+      currentTrackRef.current = song;
+      setCurrentTrack(song);
+      handleFailure(song);
       return;
     }
     try {
+      if (!isRetry) reportPreviousListen(song);
+      pendingSeekRef.current = resumeAt && resumeAt > 1 ? resumeAt : null;
+      currentTrackRef.current = song;
       setCurrentTrack(song);
       player.replace(song.downloadUrl);
-      player.volume = 1.0;
+      player.volume = volumeRef.current;
       player.play();
 
       updateNotification(song, PlaybackState.PLAYING);
-      RecommendationEngine.addPlay(song);
-      setRecentlyPlayed(RecommendationEngine.getRecentlyPlayed());
+      if (!isRetry) {
+        RecommendationEngine.addPlay(song);
+        setRecentlyPlayed(RecommendationEngine.getRecentlyPlayed());
+      }
+      // Dead link? If it hasn't loaded in time, handleFailure() deals with it.
+      watchdogRef.current = setTimeout(() => {
+        let ok = false;
+        try { ok = !!(player.isLoaded || player.playing || player.currentTime > 0); } catch (e) { /* ignore */ }
+        if (!ok) handleFailureRef.current(song);
+      }, LOAD_TIMEOUT_MS);
     } catch (e) {
       console.warn('Play error:', e);
+      handleFailure(song);
+      return;
     } finally {
-      setTimeout(() => { isPlayingNextRef.current = false; }, 1000);
+      if (auto) setTimeout(() => { isPlayingNextRef.current = false; }, 1000);
+      else isPlayingNextRef.current = false;
     }
   };
 
-  const playSong = (song) => {
-    if (!song?.downloadUrl) return;
-    isPlayingNextRef.current = false; // Reset guard for manual play
-    try {
-      setCurrentTrack(song);
-      player.replace(song.downloadUrl);
-      player.volume = volume;
-      player.play();
+  // A song couldn't be played. First try once with a fresh link (they expire),
+  // then give up on it: "Couldn't play, skipping…" and move to the next one.
+  const handleFailure = async (song) => {
+    clearWatchdog();
+    if (!song || currentTrackRef.current?.id !== song.id) return; // user already moved on
 
-      updateNotification(song, PlaybackState.PLAYING);
-      RecommendationEngine.addPlay(song);
-      setRecentlyPlayed(RecommendationEngine.getRecentlyPlayed());
-    } catch (e) {
-      console.warn('Play error:', e);
+    if (song.id && song.downloadUrl && !retriedRef.current.has(song.id) && !networkDownRef.current) {
+      retriedRef.current.add(song.id);
+      try {
+        const timeout = new Promise((resolve) => setTimeout(() => resolve(null), 5000));
+        const found = await Promise.race([SaavnAPI.getSongById(song.id), timeout]);
+        if (currentTrackRef.current?.id !== song.id) return;
+        const fresh = Array.isArray(found) ? found[0] : null;
+        if (!fresh) networkDownRef.current = true; // can't even reach the server — don't wait on it again
+        if (fresh?.downloadUrl && fresh.downloadUrl !== song.downloadUrl) {
+          const merged = { ...song, downloadUrl: fresh.downloadUrl, downloadUrls: fresh.downloadUrls || song.downloadUrls };
+          replaceInQueue(merged);
+          startTrack(merged, { isRetry: true, auto: true });
+          return;
+        }
+      } catch (e) { /* fall through to skipping */ }
+      if (currentTrackRef.current?.id !== song.id) return;
     }
+
+    failCountRef.current += 1;
+    if (failCountRef.current >= MAX_CONSECUTIVE_FAILS) {
+      failCountRef.current = 0;
+      isPlayingNextRef.current = false;
+      try { player.pause(); } catch (e) {}
+      showToast("Couldn't play songs. Check your connection.", 3600);
+      return;
+    }
+    showToast("Couldn't play, skipping…");
+    const q = queueRef.current;
+    const at = q.findIndex((s) => s.id === song.id);
+    goNextFrom(at >= 0 ? at : queueIndexRef.current, true);
+  };
+  useEffect(() => { handleFailureRef.current = handleFailure; });
+
+  const playSong = (song) => {
+    if (!song) return;
+    failCountRef.current = 0; // a deliberate tap resets the "too many failures" counter
+    // Keep the queue position in sync when the song is already in the queue
+    // (e.g. swiping through the Feed), so "next" continues from the right place.
+    const at = queueRef.current.findIndex((s) => s.id === song.id);
+    if (at >= 0) {
+      queueIndexRef.current = at;
+      setQueueIndex(at);
+    }
+    startTrack(song, { auto: false });
   };
 
   const pauseSong = () => {
@@ -323,31 +590,24 @@ export function AppProvider({ children }) {
     }
   };
   const resumeSong = () => {
+    const track = currentTrackRef.current;
+    // Restored from last session (or load failed): the player has nothing loaded yet → load it now.
+    if (track && !status.isLoaded) {
+      failCountRef.current = 0;
+      startTrack(track, { resumeAt: pendingSeekRef.current ?? currentTime / 1000 });
+      return;
+    }
     try { player.play(); } catch(e) {}
     if (!IS_EXPO_GO) {
       MediaControl.updatePlaybackState(PlaybackState.PLAYING, currentTime / 1000, 1.0).catch(() => {});
     }
   };
   const togglePlay = () => { isPlaying ? pauseSong() : resumeSong(); };
+  useEffect(() => { resumeSongRef.current = resumeSong; });
 
   const playNext = () => {
-    const q = queueRef.current;
-    const idx = queueIndexRef.current;
-    if (q.length === 0) return;
-    let nextIdx = shuffle ? Math.floor(Math.random() * q.length) : idx + 1;
-    if (nextIdx >= q.length) { 
-      if (repeat === 'all') {
-        nextIdx = 0; 
-        setQueueIndex(nextIdx);
-        playSong(q[nextIdx]);
-      } else {
-        // Trigger Autoplay if manually skipping at end of queue
-        autoplayNext();
-      }
-    } else {
-      setQueueIndex(nextIdx);
-      playSong(q[nextIdx]);
-    }
+    failCountRef.current = 0;
+    goNextFrom(queueIndexRef.current, false);
   };
 
   const playPrev = () => {
@@ -356,8 +616,10 @@ export function AppProvider({ children }) {
     if (q.length === 0) return;
     if (currentTime > 3000 && currentTrack) { seekTo(0); return; }
     const prevIdx = Math.max(0, idx - 1);
+    queueIndexRef.current = prevIdx;
     setQueueIndex(prevIdx);
-    playSong(q[prevIdx]);
+    failCountRef.current = 0;
+    startTrack(q[prevIdx], { auto: false });
   };
 
   // Keep refs in sync for notification listener
@@ -370,19 +632,61 @@ export function AppProvider({ children }) {
 
   const setVolume = async (v) => {
     setVolumeState(v);
+    volumeRef.current = v;
     try { player.volume = v; } catch(e) {}
   };
 
-  const toggleShuffle = () => setShuffle(p => !p);
+  // Shuffle = shuffle the queue ONCE. "Next" then just walks the shuffled list,
+  // so no song repeats until the whole queue has been played.
+  // Turning it on keeps what's already been played in place and shuffles only what's coming;
+  // turning it off restores the original order, with the current song as the anchor.
+  const toggleShuffle = () => {
+    const on = !shuffleRef.current;
+    shuffleRef.current = on;
+    setShuffle(on);
+
+    const q = queueRef.current;
+    if (q.length === 0) return;
+    const idx = queueIndexRef.current;
+
+    if (on) {
+      originalQueueRef.current = q;
+      commitQueue([...q.slice(0, idx + 1), ...shuffled(q.slice(idx + 1))], idx);
+    } else {
+      const original = originalQueueRef.current.length ? originalQueueRef.current : q;
+      const curId = currentTrackRef.current?.id;
+      const at = original.findIndex((s) => s.id === curId);
+      commitQueue(original, at >= 0 ? at : idx);
+    }
+  };
   const toggleRepeat = () => setRepeat(p => p === 'off' ? 'all' : p === 'all' ? 'one' : 'off');
 
-  const setQueue = (songs, startIndex = 0) => {
-    setQueueState(songs);
-    setQueueIndex(startIndex);
-    if (songs[startIndex]) playSong(songs[startIndex]);
+  // Replace the queue. With shuffle ON the chosen song plays first and the rest are shuffled once.
+  // opts.autoplay = false loads the queue without starting playback.
+  const setQueue = (songs, startIndex = 0, { autoplay = true } = {}) => {
+    const list = Array.isArray(songs) ? songs : [];
+    originalQueueRef.current = list;
+    let nextQueue = list;
+    let nextIdx = startIndex;
+    if (shuffleRef.current && list.length > 1) {
+      const first = list[startIndex];
+      const rest = shuffled(list.filter((_, i) => i !== startIndex));
+      nextQueue = first ? [first, ...rest] : rest;
+      nextIdx = first ? 0 : -1;
+    }
+    commitQueue(nextQueue, nextIdx);
+    if (autoplay && nextQueue[nextIdx]) {
+      failCountRef.current = 0;
+      startTrack(nextQueue[nextIdx], { auto: false });
+    }
   };
 
-  const addToQueue = (song) => { setQueueState(prev => [...prev, song]); };
+  const addToQueue = (song) => {
+    const next = [...queueRef.current, song];
+    queueRef.current = next;
+    originalQueueRef.current = [...originalQueueRef.current, song];
+    setQueueState(next);
+  };
 
   const toggleLike = (song) => {
     const liked = RecommendationEngine.toggleLike(song);
@@ -390,28 +694,54 @@ export function AppProvider({ children }) {
     return liked;
   };
 
+  // Like only (never un-likes) — used by double-tap in the Feed.
+  const likeSong = (song) => {
+    if (RecommendationEngine.isLiked(song.id)) return true;
+    return toggleLike(song);
+  };
+
   const isLiked = (songId) => RecommendationEngine.isLiked(songId);
 
+  // ───────────────────────── search ─────────────────────────
   const search = async (query) => {
-    if (!query || query.length < 2) { setSearchResults([]); return; }
+    const reqId = ++searchReqRef.current; // newer search supersedes older ones
+    lastQueryRef.current = query || '';
+    setSearchError(false);
+    if (!query || query.length < 2) {
+      setSearchResults([]);
+      setIsSearching(false);
+      setLastSearchedQuery('');
+      return;
+    }
     setIsSearching(true);
     setSearchPage(1);
     setHasMoreSearch(true);
     try {
-      const results = await SaavnAPI.searchSongs(query, 30, 1);
+      const results = await SaavnAPI.searchSongsStrict(query, 30, 1);
+      if (reqId !== searchReqRef.current) return;
       setSearchResults(results);
+      setLastSearchedQuery(query);
       if (results.length < 30) setHasMoreSearch(false);
       RecommendationEngine.addSearchQuery(query);
-    } catch (e) { setSearchResults([]); }
-    finally { setIsSearching(false); }
+    } catch (e) {
+      if (reqId !== searchReqRef.current) return;
+      setSearchResults([]);
+      setSearchError(true); // → "Couldn't load songs, tap to retry"
+    } finally {
+      if (reqId === searchReqRef.current) setIsSearching(false);
+    }
   };
+
+  const retrySearch = () => search(lastQueryRef.current);
 
   const loadMoreSearchResults = async (query) => {
     if (isSearching || !hasMoreSearch || !query || query.length < 2) return;
+    const reqId = searchReqRef.current;
     setIsSearching(true);
     try {
       const nextPage = searchPage + 1;
-      const results = await SaavnAPI.searchSongs(query, 30, nextPage);
+      const results = await SaavnAPI.searchSongsStrict(query, 30, nextPage);
+      if (reqId !== searchReqRef.current) return;
       if (results.length > 0) {
         setSearchResults(prev => {
           // Prevent duplicates just in case
@@ -424,16 +754,37 @@ export function AppProvider({ children }) {
       if (results.length < 30) {
         setHasMoreSearch(false);
       }
-    } catch (e) {}
-    finally { setIsSearching(false); }
+    } catch (e) {
+      // Network blip while paging: keep what we have and let the user scroll again to retry.
+    } finally {
+      if (reqId === searchReqRef.current) setIsSearching(false);
+    }
   };
 
   const loadTrending = async () => {
     try { const t = await SaavnAPI.getTrending(); setTrending(t); } catch (e) { /* */ }
   };
 
+  // Tracks from the user's own playlists (incl. imported Spotify ones) act as
+  // extra taste seeds for recommendations.
+  const getTasteSeedSongs = () => {
+    const out = [...favorites];
+    userPlaylists.forEach(p => (p.tracks || []).forEach(t => out.push(t)));
+    return out;
+  };
+
   const loadRecommendations = async () => {
-    try { const r = await RecommendationEngine.getRecommendations(); setRecommendations(r); } catch (e) { /* */ }
+    try {
+      const r = await RecommendationEngine.getRecommendations(20, getTasteSeedSongs());
+      setRecommendations(r);
+    } catch (e) { /* */ }
+  };
+
+  // Next batch for the discovery feed (similar-to-your-taste, no repeats)
+  const fetchFeedBatch = async (size = 25) => {
+    try {
+      return await RecommendationEngine.getFeedBatch({ extraSeedSongs: getTasteSeedSongs(), size });
+    } catch (e) { return []; }
   };
 
   // --- Playlist System Methods ---
@@ -471,6 +822,21 @@ export function AppProvider({ children }) {
     });
   };
 
+  // Create a playlist that already contains tracks (used by Spotify import).
+  const importPlaylist = (name, tracks) => {
+    const trimmed = (name || '').trim() || 'Imported Playlist';
+    const newId = `custom_${Date.now()}`;
+    const seen = new Set();
+    const unique = (tracks || []).filter(t => t?.id && !seen.has(t.id) && seen.add(t.id));
+    const newPlaylist = { id: newId, name: trimmed, tracks: unique, isCustom: true, importedFrom: 'spotify' };
+    setUserPlaylists(prev => {
+      const next = [...prev, newPlaylist];
+      AsyncStorage.setItem(PLAYLISTS_STORAGE_KEY, JSON.stringify(next)).catch(() => {});
+      return next;
+    });
+    return newPlaylist;
+  };
+
   const removeSongFromPlaylist = (playlistId, songId) => {
     setUserPlaylists(prev => {
       const next = prev.map(p => {
@@ -502,11 +868,13 @@ export function AppProvider({ children }) {
     currentTrack, isPlaying, isLoading, currentTime, duration,
     queue, queueIndex, shuffle, repeat, volume,
     trending, recommendations, recentlyPlayed, favorites, searchResults, isSearching, isMiniPlayerVisible,
+    searchError, retrySearch, lastSearchedQuery, isHydrated, toast, showToast, likeSong,
     playSong, pauseSong, resumeSong, togglePlay, playNext, playPrev,
     seekTo, setVolume, toggleShuffle, toggleRepeat, setQueue, addToQueue,
     toggleLike, isLiked, search, hasMoreSearch, loadMoreSearchResults, loadTrending, loadRecommendations,
     userPlaylists, playlistModalSong, openPlaylistSelector, closePlaylistSelector,
     createPlaylist, deletePlaylist, renamePlaylist, removeSongFromPlaylist, toggleSongInPlaylist,
+    importPlaylist, fetchFeedBatch,
     setRecentlyPlayed, setFavorites, setIsMiniPlayerVisible,
   };
 
