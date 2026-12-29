@@ -5,6 +5,7 @@
   "buildCommand": "npm run build:web",
   "outputDirectory": "dist",
   "rewrites": [
+    { "source": "/api/saavn/:path*", "destination": "/api/saavn?path=:path*" },
     { "source": "/((?!api/|_expo/|assets/).*)", "destination": "/index.html" }
   ]
 }

@@ -1,5 +1,6 @@
 // Vercel function: cached, mirror-rotating Saavn proxy (same logic as server/proxy.js).
-import { fetchSaavn } from '../../server/core.js';
+// vercel.json rewrites /api/saavn/<anything> to this file with ?path=<anything>.
+import { fetchSaavn } from '../server/core.js';
 
 export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
@@ -13,14 +14,12 @@ export default async function handler(req, res) {
     return;
   }
 
-  const segs = req.query.path;
-  const parts = Array.isArray(segs) ? segs : segs ? [segs] : [];
-  const qs = req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : '';
-  // Drop the catch-all param Vercel appends so it is not forwarded upstream.
-  const cleanQs = qs
-    .replace(/([?&])path=[^&]*&?/g, '$1')
-    .replace(/[?&]$/, '');
-  const upstreamPath = '/' + parts.map(encodeURIComponent).join('/') + cleanQs;
+  const raw = Array.isArray(req.query.path) ? req.query.path.join('/') : String(req.query.path || '');
+  const parts = raw.split('/').filter(Boolean);
+  const url = new URL(req.url, 'http://localhost');
+  url.searchParams.delete('path');
+  const qs = url.searchParams.toString();
+  const upstreamPath = '/' + parts.map(encodeURIComponent).join('/') + (qs ? `?${qs}` : '');
 
   const { status, body, cache } = await fetchSaavn(upstreamPath);
   res.setHeader('Content-Type', 'application/json');
