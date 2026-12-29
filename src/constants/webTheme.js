@@ -1,0 +1,56 @@
+export const WEB_THEME = {
+  colors: {
+    canvas: '#F4EFE5',
+    canvasSoft: '#F8F4EC',
+    paper: '#FFFDF8',
+    paperWarm: '#F1E7D7',
+    paperDeep: '#E8DCC9',
+    ink: '#29251F',
+    inkSoft: '#4C463E',
+    muted: '#766F65',
+    faint: '#A69D90',
+    line: '#D9CEBD',
+    lineStrong: '#C8B9A3',
+    accent: '#B96243',
+    accentDark: '#87442F',
+    accentSoft: '#EBC9B9',
+    sage: '#68735F',
+    sageSoft: '#D8DED0',
+    rose: '#B55252',
+    spotify: '#1DB954',
+    white: '#FFFFFF',
+    overlay: 'rgba(41, 37, 31, 0.46)',
+    shadow: 'rgba(78, 61, 40, 0.14)',
+  },
+  radius: {
+    sm: 10,
+    md: 16,
+    lg: 24,
+    xl: 32,
+    round: 999,
+  },
+  shadow: {
+    shadowColor: '#5C4934',
+    shadowOffset: { width: 0, height: 12 },
+    shadowOpacity: 0.12,
+    shadowRadius: 28,
+    elevation: 8,
+  },
+  shadowSmall: {
+    shadowColor: '#5C4934',
+    shadowOffset: { width: 0, height: 5 },
+    shadowOpacity: 0.09,
+    shadowRadius: 14,
+    elevation: 4,
+  },
+  fonts: {
+    display: 'Georgia, Times New Roman, serif',
+    body: 'Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif',
+  },
+};
+
+export const WEB_BREAKPOINTS = {
+  tablet: 720,
+  desktop: 1024,
+  wide: 1320,
+};

@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "VibeFlow",
+    "name": "Vibe Flow",
     "slug": "VibeFlow",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -41,7 +41,9 @@
           "enableBackgroundAudio": true,
           "audioSessionCategory": "playback"
         }
-      ]
+      ],
+      "expo-font",
+      "expo-asset"
     ],
     "extra": {
       "eas": {

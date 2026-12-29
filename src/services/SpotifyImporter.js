@@ -13,6 +13,7 @@
  */
 import SaavnAPI from './SaavnAPI';
 import { cleanTitle } from './RecommendationEngine';
+import { VIBEFLOW_API } from '../constants/config';
 
 const BROWSER_UA =
   'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36';
@@ -46,6 +47,59 @@ export function parseSpotifyPlaylistId(input) {
 
 export function isSpotifyShortLink(input) {
   return /(?:spotify\.link|spotify\.app\.link)\//i.test(String(input || ''));
+}
+
+const IS_BROWSER = typeof window !== 'undefined' && typeof document !== 'undefined';
+
+async function fetchPlaylistThroughService(input, knownId) {
+  if (!VIBEFLOW_API) {
+    throw new ImportError(
+      'Spotify import is not configured for this website. Set EXPO_PUBLIC_VIBEFLOW_API to the deployed VibeFlow server.',
+      'service_not_configured'
+    );
+  }
+
+  const query = knownId
+    ? `id=${encodeURIComponent(knownId)}`
+    : `url=${encodeURIComponent(String(input).trim())}`;
+
+  let response;
+  try {
+    response = await fetchWithTimeout(`${VIBEFLOW_API}/api/spotify/playlist?${query}`, {
+      headers: { Accept: 'application/json' },
+    }, 20000);
+  } catch (error) {
+    throw new ImportError(
+      'Couldn\'t reach the VibeFlow playlist import service. If you are running locally, restart with “npm run web” and try again.',
+      'service_network'
+    );
+  }
+
+  let payload = null;
+  try {
+    payload = await response.json();
+  } catch (error) {
+    // A static host returning its HTML 404 page means its backend endpoint was not deployed.
+  }
+
+  if (!response.ok || !payload?.success) {
+    if (!payload && response.status === 404) {
+      throw new ImportError(
+        'Spotify import is not configured on this deployment. Deploy the server folder and set EXPO_PUBLIC_VIBEFLOW_API.',
+        'service_not_configured'
+      );
+    }
+    throw new ImportError(
+      payload?.error || `The playlist import service returned HTTP ${response.status}. Try again in a moment.`,
+      payload?.code || 'service_http'
+    );
+  }
+
+  const playlist = payload.data;
+  if (!playlist?.id || !Array.isArray(playlist.tracks) || playlist.tracks.length === 0) {
+    throw new ImportError('The playlist import service returned an incomplete playlist. Try again in a moment.', 'service_payload');
+  }
+  return playlist;
 }
 
 async function fetchWithTimeout(url, opts = {}, ms = 12000) {
@@ -150,7 +204,22 @@ function parseEmbedHtml(html) {
 /** Fetches playlist name + tracks from Spotify. Throws ImportError with a friendly message. */
 export async function fetchSpotifyPlaylist(input) {
   let id = parseSpotifyPlaylistId(input);
-  if (!id && isSpotifyShortLink(input)) id = await resolveShortLink(input);
+  const shortLink = isSpotifyShortLink(input);
+
+  // Spotify's embed page intentionally omits CORS headers. Browsers therefore
+  // use VibeFlow's restricted server endpoint; native apps can keep fetching
+  // the public embed directly.
+  if (IS_BROWSER) {
+    if (!id && !shortLink) {
+      throw new ImportError(
+        'That doesn\'t look like a Spotify playlist link. Open the playlist in Spotify → Share → Copy link.',
+        'bad_link'
+      );
+    }
+    return fetchPlaylistThroughService(input, id);
+  }
+
+  if (!id && shortLink) id = await resolveShortLink(input);
   if (!id) {
     throw new ImportError(
       'That doesn\'t look like a Spotify playlist link. Open the playlist in Spotify → Share → Copy link.',

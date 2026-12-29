@@ -42,6 +42,15 @@ const shuffled = (arr) => {
   return a;
 };
 
+// expo-audio is synchronous on native, while its web implementation can return
+// a promise that rejects when a browser blocks playback. The watchdog already
+// handles a track that did not start, so prevent that web-only rejection from
+// becoming an unhandled promise error.
+const settlePlayerCall = (result) => {
+  if (result && typeof result.catch === 'function') result.catch(() => {});
+  return result;
+};
+
 const slimSong = (s) => ({
   id: s.id, name: s.name, artist: s.artist, artists: s.artists,
   artistId: s.artistId, album: s.album, albumId: s.albumId,
@@ -445,7 +454,7 @@ export function AppProvider({ children }) {
     if (repeatRef.current === 'one' && track) {
       try {
         player.seekTo(0);
-        player.play();
+        settlePlayerCall(player.play());
       } catch (e) {
         startTrack(track, { auto: true });
       }
@@ -508,7 +517,7 @@ export function AppProvider({ children }) {
       setCurrentTrack(song);
       player.replace(song.downloadUrl);
       player.volume = volumeRef.current;
-      player.play();
+      settlePlayerCall(player.play());
 
       updateNotification(song, PlaybackState.PLAYING);
       if (!isRetry) {
@@ -597,7 +606,7 @@ export function AppProvider({ children }) {
       startTrack(track, { resumeAt: pendingSeekRef.current ?? currentTime / 1000 });
       return;
     }
-    try { player.play(); } catch(e) {}
+    try { settlePlayerCall(player.play()); } catch(e) {}
     if (!IS_EXPO_GO) {
       MediaControl.updatePlaybackState(PlaybackState.PLAYING, currentTime / 1000, 1.0).catch(() => {});
     }

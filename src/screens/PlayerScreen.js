@@ -133,7 +133,7 @@ export default function PlayerScreen({ navigation }) {
       await Share.share({
         message: `🎵 Listening to "${currentTrack.name}" by ${
           currentTrack.artists || currentTrack.artist
-        } on VibeFlow`,
+        } on Vibe Flow`,
       });
     } catch (e) {}
   };
@@ -187,7 +187,7 @@ export default function PlayerScreen({ navigation }) {
           <View style={styles.topCenter}>
             <Text style={styles.topKicker}>NOW PLAYING</Text>
             <Text style={styles.topAlbum} numberOfLines={1}>
-              {currentTrack.album || 'VibeFlow Music'}
+              {currentTrack.album || 'Vibe Flow Music'}
             </Text>
           </View>
 

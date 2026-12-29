@@ -442,7 +442,7 @@ export default function ScrollyScreen() {
       {/* Top Floating App Branding & Refresh */}
       <View style={[styles.topBranding, { top: insets.top + 8 }]}>
         <View style={styles.brandBadge}>
-          <Text style={styles.brandTitle}>VibeFlow</Text>
+          <Text style={styles.brandTitle}>Vibe Flow</Text>
           <View style={styles.liveDot} />
         </View>
         <TouchableScale onPress={loadFeed} style={styles.refreshIconBtn}>

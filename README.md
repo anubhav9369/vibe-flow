@@ -1,13 +1,27 @@
-# 🎵 VibeFlow
+# 🎵 Vibe Flow
 
 <p align="center">
-  <img src="./assets/icon.png" width="100" height="100" alt="VibeFlow Logo" />
+  <img src="./assets/icon.png" width="100" height="100" alt="Vibe Flow Logo" />
 </p>
 
 <p align="center">
   <strong>Sleek, Modern & Lightweight Music Streaming Application</strong><br>
   Built with React Native & Expo • TikTok-Style Scrolly Player • Custom Playlists • Fast Saavn Search
 </p>
+
+---
+
+## 🌐 Responsive Web Experience
+
+Vibe Flow includes a dedicated browser interface in `*.web.js` files. It keeps the app's live discovery, search, audio playback, queue, likes, playlists, persistence, and Spotify import while presenting them in a clean beige desktop-and-mobile design.
+
+```bash
+npm install
+npm run web          # starts the local backend and Expo web together
+npm run build:web    # production export to dist/
+```
+
+The native iOS and Android screens remain unchanged. For production web builds, deploy the `server/` folder and set `EXPO_PUBLIC_VIBEFLOW_API` to its origin. `EXPO_PUBLIC_SAAVN_PROXY` can point to the same server's `/api/saavn` endpoint.
 
 ---
 
@@ -21,6 +35,7 @@
 
 - **📥 Import from Spotify (`Playlists → Import`)**:
   - Paste any **public** Spotify playlist link (`open.spotify.com/playlist/...`, `spotify:playlist:...`, or a `spotify.link` share link).
+  - On web, Spotify links pasted into **New playlist** are detected and routed into the importer instead of becoming empty URL-named playlists. Existing empty URL entries are recovered automatically.
   - No Spotify login, API key or secret needed. The playlist's songs are read from Spotify's public embed data, then each song is matched to the Saavn catalogue by title + artist + duration (remixes / lofi / covers are skipped unless the Spotify title asks for them).
   - Shows live progress, then a summary of imported songs and a list of any songs that couldn't be found.
   - Limits: playlist must be public; Spotify only exposes roughly the first 50-100 songs of a very long playlist through a link.
@@ -68,24 +83,27 @@
 
 ## 🛡️ Reliability: your own backend proxy
 
-The app no longer has to depend on free public Saavn mirrors directly. The `server/` folder is a tiny **zero-dependency proxy** (same idea as WaxWarp's `server/proxy.js`):
+The `server/` folder is a tiny **zero-dependency backend**. It protects Saavn traffic and gives the web app a restricted, CORS-safe way to read public Spotify playlist metadata:
 
-- **Mirror rotation** – tries the mirrors in turn; a mirror that fails is skipped for 30 s.
+- **Spotify import bridge** – reads only public Spotify playlist embeds, validates playlist IDs/hosts, caches normalized metadata for 10 minutes, and never acts as an open proxy.
+- **Mirror rotation** – tries the Saavn mirrors in turn; a mirror that fails is skipped for 30 s.
 - **Caching** – 2–30 min depending on the endpoint, and identical simultaneous requests are merged, so the mirrors see far less traffic.
 - **Stale-if-error** – if *every* mirror is down, the last good answer (≤ 24 h) is served instead of an error.
 - **Identity hiding** – no Referer/Origin forwarded. **Rate limit** – 120 req/min per IP (Node server).
 
 **Run it locally**
 ```bash
-npm run proxy            # http://localhost:8787  (health check: /health)
+npm run web              # starts both the backend and Expo web
+npm run proxy            # backend only: http://localhost:8787
 ```
-**Or deploy on Vercel** – create a project with *Root Directory* = `server/`. Your endpoint is `https://<project>.vercel.app/api/saavn`.
+**Or deploy on Vercel** – create a project with *Root Directory* = `server/`. The deployment exposes both `https://<project>.vercel.app/api/saavn` and `https://<project>.vercel.app/api/spotify/playlist`.
 
 **Point the app at it** – copy `.env.example` to `.env` and set:
 ```
+EXPO_PUBLIC_VIBEFLOW_API=https://<your-host>
 EXPO_PUBLIC_SAAVN_PROXY=https://<your-host>/api/saavn
 ```
-(or `extra.saavnProxy` in `app.json`). The proxy is tried **first**; the public mirrors stay as a fallback if your proxy is unreachable. If the variable is empty, the app behaves like before. Use **https** for release builds (Android blocks plain http). For a phone on Wi-Fi during development use your computer's LAN IP, not `localhost`.
+The first variable enables browser Spotify imports. The second makes the app try your cached Saavn proxy before the public mirrors. Use **https** for release builds. For a phone on Wi-Fi during development, use your computer's LAN IP instead of `localhost`.
 
 > It makes the app more stable. It does not make unlicensed streaming legal.
 
@@ -169,7 +187,7 @@ npx expo start
 
 ## 📦 Building Standalone APK / Development Client
 
-Because VibeFlow integrates native audio playback services and lock screen media controls (`expo-media-control`), creating a custom Development Build provides the complete native lock screen experience:
+Because Vibe Flow integrates native audio playback services and lock screen media controls (`expo-media-control`), creating a custom Development Build provides the complete native lock screen experience:
 
 ### Run Locally on Android
 ```bash

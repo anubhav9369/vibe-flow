@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Protective JioSaavn proxy for the VibeFlow app (caching + mirror rotation). Zero dependencies.",
+  "description": "VibeFlow backend for resilient Saavn access and browser-safe Spotify playlist imports. Zero dependencies.",
   "engines": { "node": ">=18" },
   "scripts": {
     "start": "node proxy.js"
