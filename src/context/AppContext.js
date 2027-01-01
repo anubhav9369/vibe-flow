@@ -111,7 +111,48 @@ export function AppProvider({ children }) {
   // Derived state from player status
   const [timeState, setTimeState] = useState(0);
   const duration = status.duration * 1000 || 0;
-  const isPlaying = status.playing;
+
+  // While the browser loads audio for a newly sought position, expo-audio on web
+  // briefly reports playing=false (its check needs readyState > 2) even though
+  // playback was never paused. Hold the "playing" state through that gap so the
+  // UI does not flash paused/playing and the time polling keeps running.
+  const [seekHold, setSeekHold] = useState(false);
+  const seekHoldRef = useRef({ active: false, sawDrop: false, minTimer: null, maxTimer: null });
+  const isPlaying = status.playing || seekHold;
+
+  const releaseSeekHold = () => {
+    const hold = seekHoldRef.current;
+    clearTimeout(hold.minTimer);
+    clearTimeout(hold.maxTimer);
+    hold.active = false;
+    hold.sawDrop = false;
+    setSeekHold(false);
+  };
+
+  const beginSeekHold = () => {
+    const hold = seekHoldRef.current;
+    clearTimeout(hold.minTimer);
+    clearTimeout(hold.maxTimer);
+    hold.active = true;
+    hold.sawDrop = false;
+    setSeekHold(true);
+    // No drop ever reported: the seek was instant, so stop holding shortly after.
+    hold.minTimer = setTimeout(() => { if (!hold.sawDrop) releaseSeekHold(); }, 1200);
+    // Never hold longer than this, even if the audio genuinely stalls.
+    hold.maxTimer = setTimeout(releaseSeekHold, 5000);
+  };
+
+  useEffect(() => {
+    const hold = seekHoldRef.current;
+    if (!hold.active) return;
+    if (!status.playing) hold.sawDrop = true;
+    else if (hold.sawDrop) releaseSeekHold(); // buffered and playing again
+  }, [status.playing]);
+
+  useEffect(() => () => {
+    clearTimeout(seekHoldRef.current.minTimer);
+    clearTimeout(seekHoldRef.current.maxTimer);
+  }, []);
 
   // Polling interval for current time
   useEffect(() => {
@@ -503,6 +544,7 @@ export function AppProvider({ children }) {
   //   resumeAt — seconds to jump to once loaded
   const startTrack = (song, { auto = false, isRetry = false, resumeAt = null } = {}) => {
     clearWatchdog();
+    releaseSeekHold();
     if (!song) { isPlayingNextRef.current = false; return; }
     if (!song.downloadUrl) {
       currentTrackRef.current = song;
@@ -593,6 +635,7 @@ export function AppProvider({ children }) {
   };
 
   const pauseSong = () => {
+    releaseSeekHold();
     try { player.pause(); } catch(e) {}
     if (!IS_EXPO_GO) {
       MediaControl.updatePlaybackState(PlaybackState.PAUSED, currentTime / 1000, 0).catch(() => {});
@@ -636,7 +679,20 @@ export function AppProvider({ children }) {
   useEffect(() => { playPrevRef.current = playPrev; });
 
   const seekTo = async (ms) => {
-    try { player.seekTo(ms / 1000); } catch(e) {}
+    let total = 0;
+    try { total = (player.duration || 0) * 1000; } catch (e) { total = duration; }
+    let target = Math.max(0, Number(ms) || 0);
+    // Stay just inside the end so a click on the far right does not skip the song.
+    if (total > 0) target = Math.min(target, Math.max(0, total - 300));
+
+    const wasPlaying = isPlaying;
+    setTimeState(target); // show the new position immediately instead of waiting for the next poll
+    if (wasPlaying) beginSeekHold();
+    try {
+      player.seekTo(target / 1000);
+    } catch (e) {
+      releaseSeekHold();
+    }
   };
 
   const setVolume = async (v) => {

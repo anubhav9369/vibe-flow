@@ -1,10 +1,11 @@
-import React, { useRef } from 'react';
-import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
+import React from 'react';
+import { Image, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useApp } from '../context/AppContext';
 import { WEB_THEME } from '../constants/webTheme';
 import useResponsive from '../hooks/useResponsive';
 import TouchableScale from './TouchableScale';
+import SeekBar from './SeekBar';
 
 const C = WEB_THEME.colors;
 
@@ -26,24 +27,13 @@ export default function MiniPlayer({ onPress }) {
     seekTo,
   } = useApp();
   const { isDesktop } = useResponsive();
-  const progressWidth = useRef(1);
-  const volumeWidth = useRef(1);
 
   if (!currentTrack) return null;
 
   const progress = duration > 0 ? Math.max(0, Math.min(1, currentTime / duration)) : 0;
 
-  const seekFromEvent = (event) => {
-    stop(event);
-    if (!duration) return;
-    const x = event.nativeEvent?.locationX || 0;
-    seekTo((x / progressWidth.current) * duration);
-  };
-
-  const volumeFromEvent = (event) => {
-    stop(event);
-    const x = event.nativeEvent?.locationX || 0;
-    setVolume(Math.max(0, Math.min(1, x / volumeWidth.current)));
+  const seekToRatio = (ratio) => {
+    if (duration > 0) seekTo(ratio * duration);
   };
 
   return (
@@ -101,16 +91,19 @@ export default function MiniPlayer({ onPress }) {
         {isDesktop && (
           <View style={styles.volumeWrap}>
             <Ionicons name={volume === 0 ? 'volume-mute-outline' : 'volume-low-outline'} size={18} color={C.muted} />
-            <Pressable
-              accessibilityRole="adjustable"
+            <SeekBar
+              accessibilityLabel="Volume"
+              value={volume}
+              onCommit={setVolume}
+              keyboardStep={0.1}
               style={styles.volumeHitbox}
-              onLayout={(e) => { volumeWidth.current = e.nativeEvent.layout.width; }}
-              onPress={volumeFromEvent}
             >
-              <View style={styles.volumeTrack}>
-                <View style={[styles.volumeFill, { width: `${volume * 100}%` }]} />
-              </View>
-            </Pressable>
+              {(ratio) => (
+                <View style={styles.volumeTrack}>
+                  <View style={[styles.volumeFill, { width: `${ratio * 100}%` }]} />
+                </View>
+              )}
+            </SeekBar>
             <Ionicons name="volume-high-outline" size={18} color={C.muted} />
           </View>
         )}
@@ -124,16 +117,19 @@ export default function MiniPlayer({ onPress }) {
         </TouchableScale>
       </View>
 
-      <Pressable
-        accessibilityRole="adjustable"
+      <SeekBar
+        accessibilityLabel="Song progress"
+        value={progress}
+        onCommit={seekToRatio}
+        disabled={!duration}
         style={styles.progressHitbox}
-        onLayout={(e) => { progressWidth.current = e.nativeEvent.layout.width; }}
-        onPress={seekFromEvent}
       >
-        <View style={styles.progressTrack}>
-          <View style={[styles.progressFill, { width: `${progress * 100}%` }]} />
-        </View>
-      </Pressable>
+        {(ratio) => (
+          <View style={styles.progressTrack}>
+            <View style={[styles.progressFill, { width: `${ratio * 100}%` }]} />
+          </View>
+        )}
+      </SeekBar>
     </TouchableScale>
   );
 }
@@ -164,7 +160,7 @@ const styles = StyleSheet.create({
   volumeTrack: { height: 4, borderRadius: 2, backgroundColor: C.line, overflow: 'hidden' },
   volumeFill: { height: '100%', borderRadius: 2, backgroundColor: C.accent },
   openButton: { width: 36, height: 36, borderRadius: 12, alignItems: 'center', justifyContent: 'center', marginLeft: 10 },
-  progressHitbox: { height: 7, justifyContent: 'flex-end', cursor: 'pointer' },
+  progressHitbox: { height: 14, justifyContent: 'flex-end', cursor: 'pointer' },
   progressTrack: { height: 3, backgroundColor: C.line },
   progressFill: { height: '100%', backgroundColor: C.accent, borderTopRightRadius: 2, borderBottomRightRadius: 2 },
 });

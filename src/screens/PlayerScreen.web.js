@@ -1,7 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import {
   Image,
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -13,6 +12,7 @@ import { useApp } from '../context/AppContext';
 import { WEB_THEME } from '../constants/webTheme';
 import useResponsive from '../hooks/useResponsive';
 import TouchableScale from '../components/TouchableScale';
+import SeekBar from '../components/SeekBar';
 
 const C = WEB_THEME.colors;
 const APP_LOGO = require('../../assets/icon.png');
@@ -49,8 +49,6 @@ export default function PlayerScreen({ navigation }) {
     showToast,
   } = useApp();
 
-  const progressWidthRef = useRef(1);
-  const volumeWidthRef = useRef(1);
   const actionsRef = useRef({ togglePlay, playNext, playPrev });
   actionsRef.current = { togglePlay, playNext, playPrev };
 
@@ -89,15 +87,8 @@ export default function PlayerScreen({ navigation }) {
   const liked = isLiked(currentTrack.id);
   const artUri = currentTrack.image || currentTrack.imageSmall;
 
-  const seekFromEvent = (event) => {
-    if (!duration) return;
-    const x = event.nativeEvent?.locationX || 0;
-    seekTo(Math.max(0, Math.min(duration, (x / progressWidthRef.current) * duration)));
-  };
-
-  const volumeFromEvent = (event) => {
-    const x = event.nativeEvent?.locationX || 0;
-    setVolume(Math.max(0, Math.min(1, x / volumeWidthRef.current)));
+  const seekToRatio = (ratio) => {
+    if (duration > 0) seekTo(ratio * duration);
   };
 
   const shareTrack = async () => {
@@ -173,15 +164,20 @@ export default function PlayerScreen({ navigation }) {
                 <Text style={styles.controlAlbum} numberOfLines={1}>{currentTrack.album || 'Vibe Flow selection'}</Text>
 
                 <View style={styles.scrubberSection}>
-                  <Pressable
-                    accessibilityRole="adjustable"
+                  <SeekBar
+                    accessibilityLabel="Song progress"
+                    value={progress}
+                    onCommit={seekToRatio}
+                    disabled={!duration}
                     style={styles.scrubberHitbox}
-                    onLayout={(event) => { progressWidthRef.current = event.nativeEvent.layout.width; }}
-                    onPress={seekFromEvent}
                   >
-                    <View style={styles.scrubberTrack}><View style={[styles.scrubberFill, { width: `${progress * 100}%` }]} /></View>
-                    <View style={[styles.scrubberThumb, { left: `${progress * 100}%` }]} />
-                  </Pressable>
+                    {(ratio) => (
+                      <>
+                        <View style={styles.scrubberTrack}><View style={[styles.scrubberFill, { width: `${ratio * 100}%` }]} /></View>
+                        <View style={[styles.scrubberThumb, { left: `${ratio * 100}%` }]} />
+                      </>
+                    )}
+                  </SeekBar>
                   <View style={styles.timeRow}>
                     <Text style={styles.timeText}>{formatTime(currentTime)}</Text>
                     <Text style={styles.timeText}>{formatTime(duration)}</Text>
@@ -210,14 +206,17 @@ export default function PlayerScreen({ navigation }) {
                 <View style={styles.utilityBar}>
                   <View style={styles.volumeControl}>
                     <Ionicons name={volume === 0 ? 'volume-mute-outline' : 'volume-low-outline'} size={18} color={C.muted} />
-                    <Pressable
-                      accessibilityRole="adjustable"
+                    <SeekBar
+                      accessibilityLabel="Volume"
+                      value={volume}
+                      onCommit={setVolume}
+                      keyboardStep={0.1}
                       style={styles.volumeHitbox}
-                      onLayout={(event) => { volumeWidthRef.current = event.nativeEvent.layout.width; }}
-                      onPress={volumeFromEvent}
                     >
-                      <View style={styles.volumeTrack}><View style={[styles.volumeFill, { width: `${volume * 100}%` }]} /></View>
-                    </Pressable>
+                      {(ratio) => (
+                        <View style={styles.volumeTrack}><View style={[styles.volumeFill, { width: `${ratio * 100}%` }]} /></View>
+                      )}
+                    </SeekBar>
                     <Ionicons name="volume-high-outline" size={18} color={C.muted} />
                   </View>
                   <View style={styles.utilityActions}>
@@ -306,7 +305,7 @@ const styles = StyleSheet.create({
   controlArtist: { color: C.inkSoft, fontSize: 13, fontWeight: '750', marginTop: 9 },
   controlAlbum: { color: C.muted, fontSize: 10, marginTop: 4 },
   scrubberSection: { marginTop: 27 },
-  scrubberHitbox: { height: 28, justifyContent: 'center', cursor: 'pointer' },
+  scrubberHitbox: { height: 30, justifyContent: 'center', cursor: 'pointer' },
   scrubberTrack: { height: 5, borderRadius: 3, backgroundColor: C.line, overflow: 'hidden' },
   scrubberFill: { height: '100%', borderRadius: 3, backgroundColor: C.accent },
   scrubberThumb: { position: 'absolute', width: 13, height: 13, borderRadius: 7, marginLeft: -6, backgroundColor: C.accent, borderWidth: 3, borderColor: C.paper, ...WEB_THEME.shadowSmall },

@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   Image,
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -16,6 +15,7 @@ import { cleanTitle } from '../services/RecommendationEngine';
 import { WEB_THEME } from '../constants/webTheme';
 import useResponsive from '../hooks/useResponsive';
 import TouchableScale from '../components/TouchableScale';
+import SeekBar from '../components/SeekBar';
 
 const C = WEB_THEME.colors;
 
@@ -56,7 +56,6 @@ export default function ScrollyScreen() {
   const loadedRef = useRef(false);
   const feedRef = useRef([]);
   const fetchFeedRef = useRef(fetchFeedBatch);
-  const progressWidthRef = useRef(1);
 
   useEffect(() => { fetchFeedRef.current = fetchFeedBatch; }, [fetchFeedBatch]);
   useEffect(() => { feedRef.current = feed; }, [feed]);
@@ -182,10 +181,9 @@ export default function ScrollyScreen() {
     }
   };
 
-  const handleSeek = (event) => {
+  const handleSeek = (ratio) => {
     if (!activeIsCurrent || !duration) return;
-    const x = event.nativeEvent?.locationX || 0;
-    seekTo(Math.max(0, Math.min(duration, (x / progressWidthRef.current) * duration)));
+    seekTo(ratio * duration);
   };
 
   if (loading && feed.length === 0) {
@@ -321,16 +319,19 @@ export default function ScrollyScreen() {
             </View>
 
             <View style={styles.timeline}>
-              <Pressable
-                accessibilityRole="adjustable"
+              <SeekBar
+                accessibilityLabel="Song progress"
+                value={progress}
+                onCommit={handleSeek}
+                disabled={!activeIsCurrent || !duration}
                 style={styles.timelineHitbox}
-                onLayout={(event) => { progressWidthRef.current = event.nativeEvent.layout.width; }}
-                onPress={handleSeek}
               >
-                <View style={styles.timelineTrack}>
-                  <View style={[styles.timelineFill, { width: `${progress * 100}%` }]} />
-                </View>
-              </Pressable>
+                {(ratio) => (
+                  <View style={styles.timelineTrack}>
+                    <View style={[styles.timelineFill, { width: `${ratio * 100}%` }]} />
+                  </View>
+                )}
+              </SeekBar>
               <View style={styles.timeRow}>
                 <Text style={styles.timeText}>{formatTime(activeIsCurrent ? currentTime : 0)}</Text>
                 <Text style={styles.timeText}>{formatTime(displayedDuration)}</Text>
@@ -453,7 +454,7 @@ const styles = StyleSheet.create({
   saveButton: { height: 48, borderRadius: 15, borderWidth: 1, borderColor: C.lineStrong, paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center', gap: 7, backgroundColor: C.paper },
   saveButtonText: { color: C.ink, fontSize: 12, fontWeight: '800' },
   timeline: { marginTop: 31 },
-  timelineHitbox: { height: 22, justifyContent: 'center', cursor: 'pointer' },
+  timelineHitbox: { height: 26, justifyContent: 'center', cursor: 'pointer' },
   timelineTrack: { height: 4, borderRadius: 2, backgroundColor: C.line, overflow: 'hidden' },
   timelineFill: { height: '100%', borderRadius: 2, backgroundColor: C.accent },
   timeRow: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 3 },
